@@ -1,7 +1,7 @@
 import Cocoa
 import ImageIO
 
-func glass(_ size: NSSize) -> NSView {
+func glass(_ size: NSSize, opacity: CGFloat = CGFloat(Preferences.opacity) / 100) -> NSView {
   let container = NSView(frame: NSRect(origin: .zero, size: size))
   container.wantsLayer = true
   let background = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
@@ -14,7 +14,8 @@ func glass(_ size: NSSize) -> NSView {
   background.layer?.masksToBounds = true
   background.layer?.borderWidth = 0.75
   background.layer?.borderColor = NSColor.white.withAlphaComponent(0.20).cgColor
-  background.alphaValue = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 1 : 0.76
+  background.alphaValue =
+    NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 1 : opacity
   container.addSubview(background)
   return container
 }
@@ -82,7 +83,10 @@ final class Preview {
     window.orderOut(nil)
     window.contentView = nil
   }
-  func present(_ content: NSView, size: NSSize, beside panel: NSPanel, offset: CGFloat) {
+  func present(
+    _ content: NSView, size: NSSize, beside panel: NSWindow, offset: CGFloat,
+    opacity: CGFloat = CGFloat(Preferences.opacity) / 100
+  ) {
     let frame = panel.frame
     guard let bounds = panel.screen?.visibleFrame.insetBy(dx: 5, dy: 5) else { return }
     let right = bounds.maxX - frame.maxX
@@ -92,13 +96,16 @@ final class Preview {
     let origin = NSPoint(
       x: max(bounds.minX, min(x, bounds.maxX - size.width)),
       y: max(bounds.minY, min(y, bounds.maxY - size.height)))
-    let background = glass(size)
+    let background = glass(size, opacity: opacity)
     background.addSubview(content)
     window.setFrame(NSRect(origin: origin, size: size), display: false)
     window.contentView = background
     window.orderFront(nil)
   }
-  func show(text: String, beside panel: NSPanel, offset: CGFloat) {
+  func show(
+    text: String, beside panel: NSWindow, offset: CGFloat,
+    opacity: CGFloat = CGFloat(Preferences.opacity) / 100
+  ) {
     let font = NSFont.systemFont(ofSize: 13)
     let width: CGFloat = 306
     let measured = (text as NSString).boundingRect(
@@ -123,9 +130,13 @@ final class Preview {
     scroll.documentView = label
     label.sizeToFit()
     present(
-      scroll, size: NSSize(width: width + 28, height: height + 24), beside: panel, offset: offset)
+      scroll, size: NSSize(width: width + 28, height: height + 24), beside: panel, offset: offset,
+      opacity: opacity)
   }
-  func show(image: CGImage, beside panel: NSPanel, offset: CGFloat) {
+  func show(
+    image: CGImage, beside panel: NSWindow, offset: CGFloat,
+    opacity: CGFloat = CGFloat(Preferences.opacity) / 100
+  ) {
     let scale = min(340 / CGFloat(image.width), 340 / CGFloat(image.height), 2)
     let size = NSSize(
       width: ceil(CGFloat(image.width) * scale), height: ceil(CGFloat(image.height) * scale))

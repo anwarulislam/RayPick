@@ -101,9 +101,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
   func present(unavailable: Bool = false) {
     guard !closing else { return }
     let picker = Picker(at: pointer, menu: fromMenu, requested: testing ? 10 : Preferences.rows)
-    if fromMenu {
-      picker.onMenu = { [weak self] choice in self?.finish(choice) }
-    }
+    picker.onMenu = { [weak self] choice in self?.finish(choice) }
     panel = picker
     picker.delegate = self
     picker.onDismiss = { [weak self] in self?.finish() }
@@ -329,6 +327,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
   func testPicker() {
     present()
     pending?.invalidate()
+    let sampleGlass = glass(NSSize(width: 100, height: 100), opacity: 0.42)
+    let expectedAlpha: CGFloat =
+      NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 1 : 0.42
+    precondition(abs(sampleGlass.subviews[0].alphaValue - expectedAlpha) < 0.001)
     let dummy = AXUIElementCreateApplication(getpid())
     let sample = (1...55).map { Clip(row: dummy, label: "Sample item \($0)", image: nil) }
     results.reset(Array(sample.prefix(24)))

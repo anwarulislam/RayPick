@@ -1,0 +1,54 @@
+name: Release RayPick
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check tag against the app version
+        if: github.event_name == 'push'
+        run: |
+          version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
+          [[ "$GITHUB_REF_NAME" == "v$version" ]] || { echo "Expected tag v$version"; exit 1; }
+      - name: Build, test and package the universal Mac app
+        run: ./scripts/package.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: RayPick-macOS
+          path: |
+            .build/release/RayPick.dmg
+            .build/release/RayPick.dmg.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: RayPick-macOS
+      - name: Verify checksum and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check RayPick.dmg.sha256
+          gh release create "$GITHUB_REF_NAME" RayPick.dmg RayPick.dmg.sha256 \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "RayPick $GITHUB_REF_NAME" \
+            --notes "Open RayPick.dmg and drag RayPick into Applications. Requires macOS 13 or later and Raycast. This universal build is ad-hoc signed and is not notarized by Apple." \
+            --generate-notes

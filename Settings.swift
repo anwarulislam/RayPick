@@ -53,16 +53,26 @@ struct Shortcut: Equatable {
 }
 
 enum Preferences {
+  static let defaultOpacity = 76
+  static var opacity: Int {
+    let raw = UserDefaults.standard.object(forKey: "backgroundOpacity") as? Int ?? defaultOpacity
+    return min(100, max(0, raw))
+  }
+  static var showInMenuBar: Bool {
+    UserDefaults.standard.object(forKey: "showInMenuBar") as? Bool ?? true
+  }
   static var rows: Int {
     let count = UserDefaults.standard.integer(forKey: "visibleRows")
     return count > 0 ? count : 10
   }
-  static func save(_ shortcut: Shortcut, rows: Int) {
+  static func save(_ shortcut: Shortcut, rows: Int, opacity: Int, showInMenuBar: Bool) {
     let defaults = UserDefaults.standard
     defaults.set(
       ["key": shortcut.key, "modifiers": shortcut.modifiers, "label": shortcut.label],
       forKey: "shortcut")
     defaults.set(rows, forKey: "visibleRows")
+    defaults.set(opacity, forKey: "backgroundOpacity")
+    defaults.set(showInMenuBar, forKey: "showInMenuBar")
     defaults.synchronize()
   }
 }
@@ -76,9 +86,17 @@ final class Settings: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
   private let hint = NSTextField(wrappingLabelWithString: "")
   private let stepper = NSStepper()
   private let saveButton = NSButton()
+  private let opacity = NSSlider()
+  private let percentage = NSTextField(labelWithString: "")
+  private let showInMenuBar = NSButton(
+    checkboxWithTitle: "Show in menu bar", target: nil, action: nil)
+  private let openAtLogin = NSButton(checkboxWithTitle: "Open at login", target: nil, action: nil)
+  private lazy var preview = Preview()
+  private var hideTimer: Timer?
+  private let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    let rect = NSRect(x: 0, y: 0, width: 414, height: 228)
+    let rect = NSRect(x: 0, y: 0, width: 440, height: 412)
     window = NSWindow(
       contentRect: rect, styleMask: [.titled, .closable], backing: .buffered, defer: false)
     window.title = "RayPick Settings"
@@ -98,18 +116,35 @@ final class Settings: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
       control.action = action
       content.addSubview(control)
     }
-    label("Keyboard shortcut", 181)
+    let logo = NSImageView(frame: NSRect(x: 16, y: 339, width: 64, height: 64))
+    logo.image = NSApp.applicationIconImage
+    logo.imageScaling = .scaleProportionallyUpOrDown
+    content.addSubview(logo)
+    let title = NSTextField(labelWithString: "RayPick")
+    title.font = .systemFont(ofSize: 20, weight: .semibold)
+    title.frame = NSRect(x: 88, y: 370, width: 280, height: 26)
+    content.addSubview(title)
+    let subtitle = NSTextField(labelWithString: "Clipboard history for Raycast")
+    subtitle.textColor = .secondaryLabelColor
+    subtitle.frame = NSRect(x: 88, y: 348, width: 310, height: 20)
+    content.addSubview(subtitle)
+    for y in [330, 185, 61] {
+      let separator = NSBox(frame: NSRect(x: 22, y: y, width: 396, height: 1))
+      separator.boxType = .separator
+      content.addSubview(separator)
+    }
+    label("Keyboard shortcut", 295)
     button(
-      recorder, shortcut.label, NSRect(x: 180, y: 173, width: 214, height: 34), #selector(record))
+      recorder, shortcut.label, NSRect(x: 192, y: 287, width: 230, height: 34), #selector(record))
     recorder.setAccessibilityLabel("Record keyboard shortcut")
-    label("Visible items", 134)
-    count.frame = NSRect(x: 185, y: 131, width: 80, height: 25)
+    label("Visible items", 250)
+    count.frame = NSRect(x: 196, y: 247, width: 80, height: 25)
     count.delegate = self
     count.alignment = .center
     count.setAccessibilityLabel("Visible items")
     count.stringValue = String(Preferences.rows)
     content.addSubview(count)
-    stepper.frame = NSRect(x: 268, y: 129, width: 21, height: 29)
+    stepper.frame = NSRect(x: 280, y: 245, width: 21, height: 29)
     stepper.minValue = 1
     stepper.maxValue = Double(Int32.max)
     stepper.valueWraps = false
@@ -117,18 +152,38 @@ final class Settings: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     stepper.target = self
     stepper.action = #selector(step)
     content.addSubview(stepper)
-    let separator = NSBox(frame: NSRect(x: 22, y: 61, width: 370, height: 1))
-    separator.boxType = .separator
-    content.addSubview(separator)
-    hint.frame = NSRect(x: 22, y: 72, width: 370, height: 44)
+    label("Background opacity", 206)
+    opacity.minValue = 0
+    opacity.maxValue = 100
+    opacity.frame = NSRect(x: 194, y: 204, width: 170, height: 24)
+    opacity.setAccessibilityLabel("Background opacity")
+    opacity.target = self
+    opacity.action = #selector(slide)
+    opacity.isContinuous = true
+    opacity.isEnabled = !reduced
+    percentage.frame = NSRect(x: 365, y: 206, width: 53, height: 20)
+    percentage.alignment = .right
+    percentage.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+    content.addSubview(opacity)
+    content.addSubview(percentage)
+    setOpacity(Preferences.opacity)
+    showInMenuBar.frame = NSRect(x: 22, y: 145, width: 185, height: 24)
+    openAtLogin.frame = NSRect(x: 196, y: 145, width: 206, height: 24)
+    showInMenuBar.state = Preferences.showInMenuBar ? .on : .off
+    openAtLogin.state = Login.enabled ? .on : .off
+    showInMenuBar.target = self
+    showInMenuBar.action = #selector(normalHint)
+    content.addSubview(showInMenuBar)
+    content.addSubview(openAtLogin)
+    hint.frame = NSRect(x: 22, y: 76, width: 396, height: 55)
     hint.font = .systemFont(ofSize: 12)
     content.addSubview(hint)
     button(
       NSButton(), "Reset Defaults", NSRect(x: 15, y: 13, width: 135, height: 34), #selector(reset))
     let cancel = NSButton()
-    button(cancel, "Cancel", NSRect(x: 212, y: 13, width: 91, height: 34), #selector(close))
+    button(cancel, "Cancel", NSRect(x: 225, y: 13, width: 91, height: 34), #selector(close))
     cancel.keyEquivalent = "\u{1b}"
-    button(saveButton, "Save", NSRect(x: 302, y: 13, width: 96, height: 34), #selector(save))
+    button(saveButton, "Save", NSRect(x: 328, y: 13, width: 96, height: 34), #selector(save))
     saveButton.keyEquivalent = "\r"
     normalHint()
     window.center()
@@ -136,10 +191,28 @@ final class Settings: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     window.makeKeyAndOrderFront(nil)
     window.makeFirstResponder(nil)
   }
-  private func normalHint() {
+  private func setOpacity(_ value: Int) {
+    opacity.integerValue = value
+    percentage.stringValue = "\(value)%"
+  }
+  @objc private func slide() {
+    let value = Int(opacity.doubleValue.rounded())
+    setOpacity(value)
+    preview.show(
+      text: "RayPick clipboard preview", beside: window, offset: window.frame.height - 216,
+      opacity: CGFloat(value) / 100)
+    hideTimer?.invalidate()
+    hideTimer = Timer.scheduledTimer(withTimeInterval: 1.6, repeats: false) { [weak self] _ in
+      self?.preview.hide()
+    }
+  }
+  @objc private func normalHint() {
     hint.textColor = .secondaryLabelColor
-    hint.stringValue =
-      "Click the shortcut to record a new one. The list fits as many items as your screen allows."
+    let tip =
+      showInMenuBar.state == .off
+      ? "Reopen RayPick in Finder or press ⌘, in the picker to change settings."
+      : "Click the shortcut to record a new one. The list fits as many items as your screen allows."
+    hint.stringValue = tip + (reduced ? " Reduce Transparency is on in macOS." : "")
   }
   private func error(_ text: String) {
     hint.textColor = .systemRed
@@ -192,6 +265,9 @@ final class Settings: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     shortcut = .standard
     count.stringValue = "10"
     stepper.integerValue = 10
+    setOpacity(Preferences.defaultOpacity)
+    showInMenuBar.state = .on
+    openAtLogin.state = .off
     stopRecording()
   }
   @objc private func save() {
@@ -206,13 +282,47 @@ final class Settings: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
       return
     }
     UnregisterEventHotKey(ref)
-    Preferences.save(shortcut, rows: rows)
+    do {
+      try Login.update(openAtLogin.state == .on)
+    } catch {
+      self.error(
+        "Couldn’t update Open at login. Check Login Items in System Settings and try again.")
+      return
+    }
+    Preferences.save(
+      shortcut, rows: rows, opacity: opacity.integerValue, showInMenuBar: showInMenuBar.state == .on
+    )
     close()
   }
   @objc private func close() { window.close() }
   func windowDidResignKey(_ notification: Notification) { stopRecording() }
   func windowWillClose(_ notification: Notification) {
     stopRecording()
+    hideTimer?.invalidate()
+    preview.hide()
     app.terminate(nil)
+  }
+}
+
+// Use the same per-user LaunchAgent as the command-line installer.
+enum Login {
+  static var enabled: Bool {
+    let plist = FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent("Library/LaunchAgents/\(Bundle.main.bundleIdentifier!).plist")
+    return FileManager.default.fileExists(atPath: plist.path)
+  }
+  static func update(_ desired: Bool) throws {
+    guard enabled != desired else { return }
+    guard let script = Bundle.main.url(forResource: "login", withExtension: "sh") else {
+      throw CocoaError(.fileNoSuchFile)
+    }
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/bash")
+    process.arguments = [script.path, desired ? "enable" : "disable", Bundle.main.bundlePath]
+    try process.run()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 && enabled == desired else {
+      throw CocoaError(.fileWriteUnknown)
+    }
   }
 }

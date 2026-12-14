@@ -1,4 +1,8 @@
+<img src="Assets/RayPick.png" width="96" alt="RayPick clipboard and pointer icon">
+
 # RayPick
+
+**[Download RayPick for macOS](https://github.com/anwarulislam/RayPick/releases/latest/download/RayPick.dmg)** · [Releases and checksums](https://github.com/anwarulislam/RayPick/releases)
 
 A native macOS menu-bar app for searching and pasting from Raycast Clipboard History. Press **⌥⌘V** for a compact list at the pointer or click the clipboard icon for the same list below the menu bar.
 
@@ -6,7 +10,15 @@ RayPick uses Raycast’s existing history. It does not run a clipboard recorder 
 
 ## Install
 
-You’ll need macOS, Raycast with Clipboard History enabled, and the Xcode Command Line Tools. RayPick uses the English Raycast interface. It was developed against Raycast 2.16 on Apple silicon.
+RayPick requires macOS 13 or later and Raycast with Clipboard History enabled. It uses the English Raycast interface.
+
+1. Open **RayPick.dmg**, drag **RayPick.app** into **Applications**, and eject the disk image.
+2. Open RayPick from Applications. The universal download contains Apple silicon and Intel builds. It is ad-hoc signed and has not been notarized by Apple, so macOS may block the downloaded app.
+3. Enable **RayPick** in **System Settings → Privacy & Security → Accessibility**. If it is missing, click **+** and choose the installed app. After an update you may need to remove the previous entry with **−** and add it again.
+
+### Build from source
+
+With the Xcode Command Line Tools installed, run these commands to build for your Mac in `~/Applications` and grant Accessibility access as above.
 
 ```sh
 git clone https://github.com/anwarulislam/RayPick.git
@@ -14,10 +26,6 @@ cd RayPick
 ./build.sh
 open "$HOME/Applications/RayPick.app"
 ```
-
-Enable **RayPick** in **System Settings → Privacy & Security → Accessibility**. If the app is missing, click **+**, press **⌘⇧G**, and enter `~/Applications/RayPick.app`. The local build is ad-hoc signed. After replacing it, you may need to remove the old entry with **−** and add the new app again.
-
-To start RayPick at login, run `./login.sh enable`. To stop launching it automatically, run `./login.sh disable`.
 
 ## Use
 
@@ -30,14 +38,22 @@ To start RayPick at login, run `./login.sh enable`. To stop launching it automat
 | Preview | Leave an entry highlighted for one second. Long text scrolls and images expand beside the list. |
 | Paste | Press Return or click an entry |
 | Dismiss | Press Escape, click away, or press the shortcut again |
-| Settings | Click the clipboard icon, then **Settings…** or press ⌘, in that panel |
-| Quit | Choose **Quit** at the bottom of the menu-bar panel |
+| Settings | Click **Settings…** in the menu-bar picker or press ⌘, in either picker |
+| Quit | Choose **Quit** in the menu-bar panel or press ⌘Q in either picker |
 
 ### Settings
 
 Click the shortcut button, press a new combination, and choose **Save**. Use Command, Option or Control with a key, or use a function key. Escape cancels recording. RayPick temporarily releases its shortcut while Settings is open.
 
-**Visible items** defaults to 10. Enter a positive whole number such as 20 or 30, or use the stepper. Each panel fits as many complete rows as the display allows. **Reset Defaults** restores 10 rows and ⌥⌘V when saved.
+**Visible items** defaults to 10. Enter a positive whole number such as 20 or 30, or use the stepper. Each panel fits as many complete rows as the display allows.
+
+**Background opacity** changes the frosted background of the list and previews from 0% to 100%. The slider shows a temporary preview, and text and images stay fully opaque. macOS Reduce Transparency overrides this setting.
+
+**Show in menu bar** controls the clipboard icon. With the icon hidden, press ⌘, in the picker or reopen the running app from Finder to get back to Settings. The icon stays available if the shortcut needs attention.
+
+**Open at login** starts the installed copy for your account using a per-user LaunchAgent. The command-line equivalents for a source install are `./login.sh enable` and `./login.sh disable`.
+
+**Reset Defaults** restores ⌥⌘V, 10 rows, 76% opacity, a visible menu-bar icon and automatic launch off. Choose **Save** to apply changes.
 
 ## How it works
 
@@ -49,6 +65,12 @@ Text previews use Raycast’s detail pane when available and fall back to the ro
 
 **Limitations.** Raycast can flash briefly while opening. Other Raycast windows can be hidden temporarily. The integration depends on Raycast’s accessibility labels and window structure, which can change between releases. RayPick is an independent project.
 
+## Releases
+
+The [release workflow](.github/workflows/release.yml) runs on a macOS runner. A manual run tests and packages the app without publishing a release. To publish, update both version fields in `Info.plist`, commit the changes and push a tag matching the short version, such as `v1.4.0`. The workflow verifies the tag and publishes `RayPick.dmg` and `RayPick.dmg.sha256`.
+
+Run `./scripts/package.sh` to create the same disk image under `.build/release`. To verify a downloaded image, put both release files in one directory and run `shasum -a 256 -c RayPick.dmg.sha256` there.
+
 ## Test and remove
 
 Run the synthetic picker checks in a logged-in macOS desktop session. They exercise row sizing, pagination, selection and preview timing using sample data.
@@ -57,4 +79,4 @@ Run the synthetic picker checks in a logged-in macOS desktop session. They exerc
 "$HOME/Applications/RayPick.app/Contents/MacOS/RayPick" --test
 ```
 
-To uninstall, disable automatic launch if enabled, quit RayPick, remove the app from `~/Applications` and remove its Accessibility permission. To remove the saved shortcut and list size too, run `defaults delete io.github.anwarulislam.RayPick`.
+To uninstall, disable automatic launch if enabled, quit RayPick, remove the installed app and remove its Accessibility permission. To remove saved preferences too, run `defaults delete io.github.anwarulislam.RayPick`.

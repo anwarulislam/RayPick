@@ -3,9 +3,11 @@
 <key>CFBundleIdentifier</key><string>io.github.anwarulislam.RayPick</string>
 <key>CFBundleExecutable</key><string>RayPick</string>
 <key>CFBundleName</key><string>RayPick</string>
+<key>CFBundleIconFile</key><string>RayPick.icns</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>5</string>
-<key>CFBundleShortVersionString</key><string>1.3.0</string>
+<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleShortVersionString</key><string>1.4.0</string>
 <key>LSUIElement</key><true/>
 <key>NSAccessibilityUsageDescription</key><string>RayPick uses Accessibility to search Raycast clipboard history and paste your selection.</string>
 </dict></plist>

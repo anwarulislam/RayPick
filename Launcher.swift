@@ -13,8 +13,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    item.button?.image = NSImage(
-      systemSymbolName: "list.clipboard", accessibilityDescription: "RayPick")
+    item.button?.image = MenuBarIcon.image
     item.button?.target = self
     item.button?.action = #selector(menu)
     var spec = EventTypeSpec(
@@ -37,6 +36,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
     if UserDefaults.standard.string(forKey: "setupStatus") != state {
       UserDefaults.standard.set(state, forKey: "setupStatus")
     }
+    item.isVisible = Preferences.showInMenuBar || state != "ready"
     if state == "ready" {
       permissionTimer?.invalidate()
       permissionTimer = nil
@@ -74,6 +74,16 @@ final class Launcher: NSObject, NSApplicationDelegate {
     let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
     run(["--menu", String(Double(frame.minX)), String(Double(frame.minY - 4))])
   }
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
+  {
+    guard !Preferences.showInMenuBar else { return false }
+    if let session, session.isRunning {
+      NSRunningApplication(processIdentifier: session.processIdentifier)?.activate(options: [])
+    } else {
+      openSettings()
+    }
+    return false
+  }
   private func openSettings() {
     permissionTimer?.invalidate()
     permissionTimer = nil
@@ -98,7 +108,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
           self.update()
           return
         }
-        guard arguments.first == "--menu", process.terminationReason == .exit,
+        guard process.terminationReason == .exit,
           let choice = MenuChoice(rawValue: process.terminationStatus)
         else { return }
         switch choice {
