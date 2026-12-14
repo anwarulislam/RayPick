@@ -9,6 +9,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
   private var shortcut: EventHotKeyRef?
   private var session: Process?
   private var cancelPipe: Pipe?
+  private var snapshot = Data()
   private var permissionTimer: Timer?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -29,6 +30,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
   }
   private func update() {
     let trusted = AXIsProcessTrusted()
+    if !trusted { snapshot.removeAll() }
     if trusted && shortcut == nil {
       shortcut = Shortcut.current.register()
     }
@@ -98,11 +100,23 @@ final class Launcher: NSObject, NSApplicationDelegate {
     child.arguments = arguments
     let pipe = Pipe()
     child.standardInput = pipe
+    let reply = arguments.first == "--settings" ? nil : Pipe()
+    if let reply {
+      if !AXIsProcessTrusted() { snapshot.removeAll() }
+      child.standardOutput = reply
+      child.environment = ProcessInfo.processInfo.environment.merging(
+        [Snapshot.sizeKey: String(snapshot.count)]) { _, new in new }
+      pipe.fileHandleForWriting.write(snapshot)
+    }
     child.terminationHandler = { [weak self] process in
+      let received = reply?.fileHandleForReading.readDataToEndOfFile()
       DispatchQueue.main.async { [weak self] in
         guard let self, self.session === process else { return }
         self.session = nil
         self.cancelPipe = nil
+        if let received, !received.isEmpty, received.count <= Snapshot.limit {
+          self.snapshot = received
+        }
         if arguments.first == "--settings" {
           UserDefaults.standard.synchronize()
           self.update()

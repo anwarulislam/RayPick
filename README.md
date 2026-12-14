@@ -33,13 +33,13 @@ open "$HOME/Applications/RayPick.app"
 | --- | --- |
 | Open at the pointer | Press ⌥⌘V or your recorded shortcut |
 | Open under the menu bar | Click the clipboard icon |
-| Browse pins | Press ↑ from the newest recent item or click **Pinned** beside search. Click **Pinned** again to collapse the section. |
+| Browse pins | Press ↑ from the newest recent item or click the pin count beside search. Click the count again to collapse the section. |
 | Search history | Type in the search field |
 | Navigate | Use ↑ and ↓, scroll, or hover |
 | Preview | Leave an entry highlighted for one second. Long text scrolls and images expand beside the list. |
 | Paste | Press Return or click an entry |
 | Dismiss | Press Escape, click away, or press the shortcut again |
-| Settings | Click **Settings…** in the menu-bar picker or press ⌘, in either picker |
+| Settings | Click **Settings…** or the shortcut in the menu-bar footer, or press ⌘, in either picker |
 | Quit | Choose **Quit** in the menu-bar panel or press ⌘Q in either picker |
 
 Both pickers start on the newest recent item. Pinned entries stay collapsed above the recent list until you expand them. Then you can scroll, preview and paste them like any other entry. If a search returns only pins, RayPick shows them automatically.
@@ -62,11 +62,13 @@ Click the shortcut button, press a new combination, and choose **Save**. Use Com
 
 The resident process owns the menu-bar button and global shortcut. It starts a short-lived instance of the same executable for the picker or settings window. Closing the window releases the UI and image buffers.
 
+After the first load, both pickers immediately show up to ten recent previews from the previous unfiltered list. The resident process keeps short labels, image references and the pin count in memory until you quit. It never saves the cache to disk. A deleted entry can briefly appear until the live list arrives. If you choose a preview during refresh, RayPick waits for a unique matching live entry before pasting.
+
 RayPick opens Raycast’s Clipboard History command, hides its window using Accessibility and reads its search results. At the default size, highlighting item eight requests more rows before you reach the bottom. Taller lists can request more rows immediately. RayPick joins overlapping result pages in memory for the current search and checks the destination application before asking Raycast to paste.
 
 Text previews use Raycast’s detail pane when available and fall back to the row label. Thumbnails and large previews are decoded from local files referenced by Raycast in its clipboard folder. RayPick does not require Screen Recording, Hammerspoon or a network service.
 
-**Limitations.** Raycast can flash briefly while opening. Other Raycast windows can be hidden temporarily. The integration depends on Raycast’s accessibility labels and window structure, which can change between releases. RayPick is an independent project.
+**Limitations.** Raycast can flash briefly while opening. A short transition fades toward the picker when Raycast hides. Enable Reduce Motion in macOS Accessibility settings to skip it. Other Raycast windows can be hidden temporarily. The integration depends on Raycast’s accessibility labels and window structure, which can change between releases. RayPick is an independent project.
 
 ## Releases
 

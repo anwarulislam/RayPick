@@ -72,9 +72,9 @@ private final class ResultCell: NSTableCellView {
       pin.contentTintColor = backgroundStyle == .emphasized ? .white : .secondaryLabelColor
     }
   }
-  func configure(_ clip: Clip, _ image: NSImage?) {
+  func configure(_ clip: PickerRow, _ image: NSImage?) {
     label.stringValue = clip.label
-    pin.isHidden = clip.isPinned != true
+    pin.isHidden = !clip.pinned
     icon.image = image
     icon.isHidden = image == nil
     let left: CGFloat = clip.image != nil ? 37 : 8
@@ -87,13 +87,20 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
   private let search = NSSearchField(frame: NSRect(x: 7, y: 282, width: 318, height: 30))
   private let scroll = NSScrollView(frame: NSRect(x: 7, y: 7, width: 318, height: 270))
   private let table = ResultsTable()
-  private let pins = NSButton()
+  private let pins = ToolbarButton(frame: .zero)
+  private var snapshot: Snapshot?
+  private var pendingPick: PickerRow?
+  private enum Reveal { case first, nearest }
+  private var pendingPins: Reveal?
+  private var navigated = false
+  var query: String { search.stringValue }
+  var isRefreshingSnapshot: Bool { snapshot != nil }
   private var pinnedCount = 0
   private(set) var expanded = false
   // All callbacks use Raycast indices. Only the table omits collapsed rows.
   private var firstIndex: Int { expanded ? 0 : pinnedCount }
   private let empty = NSTextField(labelWithString: "Loading…")
-  private var rows: [Clip] = []
+  private var rows: [PickerRow] = []
   private var thumbnails: [URL: NSImage] = [:]
   private var refreshing = false
   private var monitor: Any?
@@ -141,17 +148,17 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     if menu { addFooter(to: background) }
     scroll.frame = NSRect(
       x: 7, y: 7 + footer, width: 318, height: CGFloat(capacity) * Self.rowHeight)
-    search.frame = NSRect(x: 7, y: height - 37, width: 318, height: 30)
+    let inputHeight = ceil(search.cell?.cellSize.height ?? 22)
+    search.frame = NSRect(x: 7, y: height - 22 - inputHeight / 2, width: 318, height: inputHeight)
     search.placeholderString = "Search clipboard"
     search.focusRingType = .none
     search.sendsSearchStringImmediately = true
     search.delegate = self
     search.font = .systemFont(ofSize: 13)
     background.addSubview(search)
-    pins.frame = NSRect(x: 221, y: height - 37, width: 104, height: 30)
-    pins.bezelStyle = .inline
-    pins.font = .systemFont(ofSize: 12, weight: .medium)
-    pins.imagePosition = .imageLeading
+    pins.frame = NSRect(x: 271, y: search.frame.minY, width: 54, height: search.frame.height)
+    pins.showsBackground = true
+    pins.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
     pins.target = self
     pins.action = #selector(togglePins)
     pins.isHidden = true
@@ -199,32 +206,31 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     let separator = NSBox(frame: NSRect(x: 10, y: 41, width: 312, height: 1))
     separator.boxType = .separator
     view.addSubview(separator)
-    func action(_ name: String, _ icon: String, _ x: CGFloat, _ width: CGFloat, _ value: MenuChoice)
-    {
-      let button = NSButton(title: name, target: self, action: #selector(menuAction(_:)))
-      button.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
-      button.imagePosition = .imageLeading
-      button.bezelStyle = .inline
-      button.controlSize = .regular
-      button.isBordered = false
-      button.frame = NSRect(x: x, y: 6, width: width, height: 30)
+    func action(
+      _ name: String, _ icon: String?, _ x: CGFloat, _ width: CGFloat,
+      _ value: MenuChoice, tip: String
+    ) {
+      let button = ToolbarButton(frame: NSRect(x: x, y: 7, width: width, height: 28))
+      button.title = name
+      button.symbol = icon
+      button.target = self
+      button.action = #selector(menuAction(_:))
       button.tag = Int(value.rawValue)
+      button.toolTip = tip
       view.addSubview(button)
     }
-    action("Settings…", "gearshape", 7, 108, .settings)
-    action("Quit", "power", 256, 67, .quit)
+    action("Settings…", "gearshape", 7, 98, .settings, tip: "Open Settings (⌘,)")
     let conflict = UserDefaults.standard.string(forKey: "setupStatus") == "conflict"
-    let label = NSTextField(labelWithString: conflict ? "Shortcut in use" : Shortcut.current.label)
-    label.textColor = .secondaryLabelColor
-    label.alignment = .center
-    label.font = .systemFont(ofSize: 12)
-    label.frame = NSRect(x: 118, y: 12, width: 113, height: 18)
-    view.addSubview(label)
+    action(
+      conflict ? "Shortcut in use" : Shortcut.current.label, nil, 108, 116, .settings,
+      tip: "Change keyboard shortcut")
+    action("Quit", "power", 260, 65, .quit, tip: "Quit RayPick (⌘Q)")
   }
   @objc private func menuAction(_ sender: NSButton) {
     if let choice = MenuChoice(rawValue: Int32(sender.tag)) { onMenu?(choice) }
   }
   func unavailable(needsPermission: Bool) {
+    setRows([], reset: true)
     search.isEnabled = false
     empty.stringValue =
       needsPermission
@@ -275,8 +281,11 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
       }
       return nil
     }
-    makeKeyAndOrderFront(nil)
-    makeFirstResponder(search)
+    focusSearch()
+  }
+  func focusSearch() {
+    if !isKeyWindow { makeKeyAndOrderFront(nil) }
+    if search.currentEditor() == nil { makeFirstResponder(search) }
   }
   func dismiss() {
     if let monitor {
@@ -292,13 +301,21 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     onSearch?(search.stringValue)
   }
   func moveUp() {
-    if !expanded && pinnedCount > 0 && selected == pinnedCount {
+    if let snapshot, snapshot.pinCount > 0, !expanded, selected == 0 {
+      pendingPins = .nearest
+      pins.accent = true
+    } else if !expanded && pinnedCount > 0 && selected == pinnedCount {
       showPins(true, selecting: pinnedCount - 1)
     } else {
       select(selected - 1)
     }
   }
   @objc func togglePins() {
+    if snapshot != nil {
+      pendingPins = pendingPins == nil ? .first : nil
+      pins.accent = pendingPins != nil
+      return
+    }
     guard pinnedCount > 0, pinnedCount < rows.count else { return }
     showPins(!expanded, selecting: expanded ? pinnedCount : 0)
   }
@@ -318,45 +335,106 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     makeFirstResponder(search)
   }
   private func updatePins() {
-    pins.isHidden = pinnedCount == 0
-    search.frame.size.width = pins.isHidden ? 318 : 208
+    let count = snapshot?.pinCount ?? pinnedCount
+    pins.isHidden = count == 0
+    let width: CGFloat = count < 100 ? 54 : 70
+    pins.frame = NSRect(
+      x: 325 - width, y: search.frame.minY, width: width, height: search.frame.height)
+    search.frame.size.width = pins.isHidden ? 318 : 318 - width - 6
     guard !pins.isHidden else { return }
-    pins.title = "Pinned (\(pinnedCount))"
-    pins.image = NSImage(
-      systemSymbolName: expanded ? "chevron.down" : "chevron.right",
-      accessibilityDescription: expanded ? "Expanded" : "Collapsed")
-    pins.isEnabled = pinnedCount < rows.count
+    pins.title = String(count)
+    pins.symbol = expanded ? "pin.fill" : "pin"
+    pins.accent = expanded
+    pins.isEnabled = !expanded || pinnedCount < rows.count
+    pins.setAccessibilityLabel("Pinned (\(count))")
     pins.toolTip =
       expanded ? "Collapse pinned items" : "Show pinned items (↑ from the first recent item)"
+  }
+  func showSnapshot(_ saved: Snapshot) {
+    guard !saved.items.isEmpty else { return }
+    refreshing = true
+    snapshot = saved
+    rows = saved.items
+    expanded = rows.first?.pinned == true
+    pinnedCount = expanded ? rows.count : 0
+    updatePins()
+    empty.isHidden = true
+    table.reloadData()
+    select(0)
+    refreshing = false
   }
   func setRows(_ clips: [Clip], reset: Bool) {
     refreshing = true
     let old = selected
     let oldTop = scroll.contentView.bounds.minY
-    rows = clips
+    let cached = snapshot
+    let pick = pendingPick
+    let reveal = pendingPins
+    snapshot = nil
+    pendingPick = nil
+    pendingPins = nil
     loadingEdge = false
+    var target = old
     if reset {
       pinnedCount = clips.prefix { $0.isPinned == true }.count
-      expanded = pinnedCount > 0 && pinnedCount == clips.count
+      expanded = pinnedCount > 0 && (pinnedCount == clips.count || reveal != nil)
       updatePins()
       initialPrefetch = false
-      thumbnails.removeAll()
+      lastPreviewRow = -1
+      target = reveal == .nearest && expanded ? pinnedCount - 1 : firstIndex
+      if let cached, navigated, reveal == nil, cached.items.indices.contains(old),
+        let match = cached.items[old].uniqueMatch(in: clips), match >= firstIndex
+      {
+        target = match
+      }
+      navigated = false
+      if cached == nil { thumbnails.removeAll() }
+    }
+    rows = clips.map { PickerRow($0) }
+    if reset, let cached, !expanded, !cached.items[0].pinned, !rows.isEmpty {
+      // Keep the table, selection and unchanged cells in place. Crossfade
+      // just the labels that changed as the fresh page arrived.
+      table.noteNumberOfRowsChanged()
+      for i in 0..<min(cached.items.count, rows.count - firstIndex) {
+        let item = rows[firstIndex + i]
+        guard cached.items[i] != PickerRow(clips[firstIndex + i], compact: true),
+          let cell = table.view(atColumn: 0, row: i, makeIfNecessary: false) as? ResultCell
+        else { continue }
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+          cell.wantsLayer = true
+          let fade = CATransition()
+          fade.type = .fade
+          fade.duration = 0.105
+          cell.layer?.add(fade, forKey: "refresh")
+        }
+        cell.configure(item, item.image.flatMap { thumbnails[$0] })
+      }
+    } else if reset {
       table.reloadData()
     } else {
       table.noteNumberOfRowsChanged()
     }
     empty.stringValue = "No matches"
     empty.isHidden = !rows.isEmpty
-    let newTop = reset ? 0 : oldTop
+    let newTop = reset && cached == nil ? 0 : oldTop
     scroll.contentView.scroll(to: NSPoint(x: 0, y: newTop))
     scroll.reflectScrolledClipView(scroll.contentView)
     previousTop = scroll.contentView.bounds.minY
-    if reset { lastPreviewRow = -1 }
     if !rows.isEmpty {
-      select(reset ? firstIndex : max(firstIndex, min(old, rows.count - 1)), scrollIntoView: false)
+      select(max(firstIndex, min(target, rows.count - 1)), scrollIntoView: cached != nil)
     }
     refreshing = false
-    if reset { fillIfNeeded() }
+    if let pick, !clips.isEmpty {
+      if let match = pick.uniqueMatch(in: clips) {
+        onPick?(match)
+        return
+      }
+      NSSound.beep()
+    }
+    if reset {
+      fillIfNeeded()
+      if cached != nil { prefetchIfNeeded(selected) }
+    }
   }
   func fillIfNeeded() {
     let end = Int(ceil(scroll.contentView.bounds.maxY / Self.rowHeight))
@@ -364,7 +442,7 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
   }
   func endPage() { loadingEdge = false }
   private func requestPage(_ direction: Int) {
-    guard !loadingEdge, !refreshing, !rows.isEmpty else { return }
+    guard snapshot == nil, !loadingEdge, !refreshing, !rows.isEmpty else { return }
     loadingEdge = true
     if direction == 1 { initialPrefetch = true }
     onPage?(direction)
@@ -394,15 +472,32 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         scroll.reflectScrolledClipView(scroll.contentView)
       }
     }
+    if snapshot != nil {
+      if !refreshing {
+        navigated = true
+        pendingPins = nil
+        pins.accent = expanded
+      }
+      return
+    }
     guard index != lastPreviewRow else { return }
     lastPreviewRow = index
     let offset = 42 + table.rect(ofRow: row).midY - scroll.contentView.bounds.minY
     onFocus?(index, offset)
+    prefetchIfNeeded(index)
+  }
+  private func prefetchIfNeeded(_ index: Int) {
     // Prefetch on the eighth item (or earlier in a compact list).
     if !initialPrefetch && index - pinnedCount >= min(7, max(1, visibleRows - 3)) { requestPage(1) }
   }
-  private func choose(_ row: Int) {
+  func choose(_ row: Int) {
     guard rows.indices.contains(row) else { return }
+    if snapshot != nil {
+      // A queued disclosure has no live pinned row to confirm yet.
+      guard pendingPins == nil else { return }
+      pendingPick = rows[row]
+      return
+    }
     onPick?(row)
   }
   @objc private func scrolled() {

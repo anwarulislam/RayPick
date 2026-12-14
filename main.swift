@@ -30,6 +30,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
   private var deadline = Date()
   private var pointer = NSPoint.zero
   private var cancellation: DispatchSourceRead?
+  private var nextSnapshot: Snapshot?
+  private var opening = false
+  private var deferredDismiss: MenuChoice?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     pointer = NSEvent.mouseLocation
@@ -43,6 +46,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
       pointer = NSPoint(x: x, y: y)
     }
     target = NSWorkspace.shared.frontmostApplication
+    let snapshot = Snapshot.read()
     let source = DispatchSource.makeReadSource(fileDescriptor: STDIN_FILENO, queue: .main)
     source.setEventHandler { [weak self] in self?.finish() }
     source.resume()
@@ -53,6 +57,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
       fail()
       return
     }
+    opening = true
+    present(snapshot: snapshot)
     deadline = Date().addingTimeInterval(3)
     observeRaycast()
     NSWorkspace.shared.open(
@@ -88,18 +94,37 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     createdWindow = nil
   }
   func waitForHistory() {
-    guard target != nil, history == nil else { return }
+    guard !closing, opening, history == nil else { return }
     if let ready = History(window: createdWindow) {
       stopObserving()
       history = ready
-      later(0.045) { self.present() }
+      if let choice = deferredDismiss {
+        opening = false
+        finish(choice)
+        return
+      }
+      panel?.focusSearch()
+      panel?.animateHandoff()
+      later(0.045) {
+        self.opening = false
+        self.panel?.focusSearch()
+        let query = self.panel?.query ?? ""
+        if query.isEmpty, ready.field.get("AXValue") == "" {
+          // The unfiltered list is often already populated. Avoid a second
+          // round trip through Raycast's search debounce on every open.
+          self.render(reset: true, retryEmpty: true)
+        } else {
+          self.search(query)
+        }
+      }
     } else if Date() < deadline {
       later(0.004, waitForHistory)
     } else {
-      fail()
+      opening = false
+      if let choice = deferredDismiss { finish(choice) } else { fail() }
     }
   }
-  func present(unavailable: Bool = false) {
+  func present(unavailable: Bool = false, snapshot: Snapshot? = nil) {
     guard !closing else { return }
     let picker = Picker(at: pointer, menu: fromMenu, requested: testing ? 10 : Preferences.rows)
     picker.onMenu = { [weak self] choice in self?.finish(choice) }
@@ -110,20 +135,49 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     picker.onSearch = { [weak self] query in self?.search(query) }
     picker.onFocus = { [weak self] index, offset in self?.focusClip(index, offset: offset) }
     picker.onPage = { [weak self] direction in self?.page(direction) }
+    if let snapshot {
+      picker.showSnapshot(snapshot)
+      for (index, item) in snapshot.items.enumerated() {
+        guard let file = item.image, ClipImage.localFile(file) == file else { continue }
+        imageQueue.async {
+          guard let image = ClipImage.decode(file, pixels: 64) else { return }
+          DispatchQueue.main.async {
+            if picker.isRefreshingSnapshot { picker.setImage(image, for: file, at: index) }
+          }
+        }
+      }
+    }
     picker.present()
     if unavailable {
       picker.unavailable(needsPermission: !AXIsProcessTrusted())
-    } else if !testing {
-      search("")
     }
   }
   func windowDidResignKey(_ notification: Notification) {
-    if !picking && !testing { finish() }
+    guard !picking, !testing, !closing else { return }
+    // Raycast can briefly take key focus even after AXHidden succeeds.
+    if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.raycast.macos",
+      opening || panel?.isRefreshingSnapshot == true
+    {
+      if !opening { panel?.focusSearch() }
+    } else if !opening {
+      finish()
+    }
   }
   func finish(_ choice: MenuChoice = .dismiss) {
     guard !closing else { return }
+    // If dismissal wins the race with the deep link, still hide and
+    // restore the pending Raycast window before exiting.
+    if opening && history == nil {
+      deferredDismiss = choice
+      panel?.dismiss()
+      cancellation?.cancel()
+      return
+    }
     closing = true
     cancellation?.cancel()
+    if Snapshot.inputSize != nil, let data = nextSnapshot?.encoded() {
+      try? FileHandle.standardOutput.write(contentsOf: data)
+    }
     stopObserving()
     cancelPreview()
     pending?.invalidate()
@@ -151,6 +205,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     history?.restore()
   }
   func search(_ query: String) {
+    guard !opening else { return }  // Read the latest field value once Raycast is ready.
     cancelPreview()
     pageGoal = nil
     seekingRecent = false
@@ -170,7 +225,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let moved = results.scroll(toward: clips.count)
     later(moved ? 0.14 : 0.01) { self.render(reset: false) }
   }
-  func render(reset: Bool) {
+  func render(reset: Bool, retryEmpty: Bool = false) {
     guard let history else { return }
     let ticket = generation
     reader.async {
@@ -181,7 +236,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
           self.fail()
           return
         }
-        self.apply(rows, reset: reset)
+        if retryEmpty && rows.isEmpty {
+          self.later(0.15) { self.render(reset: true) }
+        } else {
+          self.apply(rows, reset: reset)
+        }
       }
     }
   }
@@ -223,6 +282,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     pageGoal = nil
     seekingRecent = false
     generation += 1
+    if panel?.query.isEmpty == true && (reset || (nextSnapshot?.items.count ?? 0) < 10) {
+      nextSnapshot = Snapshot(clips)
+    }
     panel?.setRows(clips, reset: reset)
     let current = generation
     for index in reset ? clips.indices : results.live {
@@ -356,6 +418,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var pinned = sample
     for index in 0..<28 { pinned[index].isPinned = true }
     pinned[28].isPinned = false
+    testSnapshot(pinned)
     results.reset(Array(pinned.prefix(24)))
     var next = Array(sample[12...])
     next[28 - 12].isPinned = false
@@ -422,12 +485,46 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
           precondition(scroll.documentView!.frame.height > scroll.bounds.height)
           precondition(!self.preview.window.canBecomeKey)
           print(
-            "Passed pinned sections, pagination, sizing, row-eight prefetch, keyboard selection and preview checks"
+            "Passed snapshot refresh, pinned sections, pagination, sizing, row-eight prefetch, keyboard selection and preview checks"
           )
           self.finish()
         }
       }
     }
+  }
+
+  private func testSnapshot(_ pinned: [Clip]) {
+    let saved = Snapshot(pinned)
+    precondition(saved.items.count == 10 && saved.pinCount == 28)
+    let data = saved.encoded()!
+    precondition((try? PropertyListDecoder().decode(Snapshot.self, from: data)) == saved)
+    let menu = Picker(at: pointer, menu: true, requested: 10)
+    var chosen: Int?
+    menu.onPick = { chosen = $0 }
+    menu.showSnapshot(saved)
+    precondition(menu.isRefreshingSnapshot && menu.selected == 0)
+    menu.select(3)
+    menu.choose(3)
+    precondition(chosen == nil)
+    var updated = pinned
+    updated.insert(Clip(row: pinned[0].row, label: "New recent item", image: nil), at: 28)
+    menu.setRows(updated, reset: true)
+    precondition(!menu.isRefreshingSnapshot && menu.selected == 32 && chosen == 32)
+    chosen = nil
+    menu.showSnapshot(saved)
+    menu.setRows(updated, reset: true)
+    precondition(menu.selected == 28)
+    menu.showSnapshot(saved)
+    menu.moveUp()
+    menu.setRows(updated, reset: true)
+    precondition(menu.expanded && menu.selected == 27)
+    precondition(saved.items[0].uniqueMatch(in: [pinned[28], pinned[28]]) == nil)
+    precondition(saved.items[0].uniqueMatch(in: [pinned[29]]) == nil)
+    let long = String(repeating: "abc", count: 3000)
+    let a = Clip(row: pinned[0].row, label: long + "a", image: nil)
+    let b = Clip(row: pinned[0].row, label: long + "b", image: nil)
+    let compact = Snapshot(Array(repeating: a, count: 10))
+    precondition(compact.encoded() != nil && compact.items[0].uniqueMatch(in: [b, a]) == 1)
   }
 }
 app.setActivationPolicy(.accessory)
