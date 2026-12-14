@@ -6,6 +6,7 @@ import Cocoa
 struct Results {
   private(set) var clips: [Clip] = []
   private(set) var live = 0..<0
+  var pinnedCount: Int { clips.prefix { $0.isPinned == true }.count }
 
   mutating func reset(_ page: [Clip]) {
     clips = page
@@ -27,8 +28,14 @@ struct Results {
         break
       }
     }
-    guard let start = offset, start >= 0, start <= clips.count else { return false }
+    guard let start = offset, clips.indices.contains(start) else { return false }
     let end = start + page.count
+    var page = page
+    // The overlapping rows carry the section across a missing leading header.
+    for i in page.indices {
+      if page[i].isPinned != nil { break }
+      page[i].isPinned = clips[start].isPinned
+    }
     clips.replaceSubrange(start..<min(end, clips.count), with: page)
     live = start..<end
     return true

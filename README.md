@@ -33,6 +33,7 @@ open "$HOME/Applications/RayPick.app"
 | --- | --- |
 | Open at the pointer | Press ⌥⌘V or your recorded shortcut |
 | Open under the menu bar | Click the clipboard icon |
+| Browse pins | Press ↑ from the newest recent item or click **Pinned** beside search. Click **Pinned** again to collapse the section. |
 | Search history | Type in the search field |
 | Navigate | Use ↑ and ↓, scroll, or hover |
 | Preview | Leave an entry highlighted for one second. Long text scrolls and images expand beside the list. |
@@ -40,6 +41,8 @@ open "$HOME/Applications/RayPick.app"
 | Dismiss | Press Escape, click away, or press the shortcut again |
 | Settings | Click **Settings…** in the menu-bar picker or press ⌘, in either picker |
 | Quit | Choose **Quit** in the menu-bar panel or press ⌘Q in either picker |
+
+Both pickers start on the newest recent item. Pinned entries stay collapsed above the recent list until you expand them. Then you can scroll, preview and paste them like any other entry. If a search returns only pins, RayPick shows them automatically.
 
 ### Settings
 

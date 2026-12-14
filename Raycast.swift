@@ -50,6 +50,8 @@ struct Clip {
   let row: AXUIElement
   let label: String
   let image: URL?
+  // A virtualized page can start in the middle of a section, without its heading.
+  var isPinned: Bool? = nil
 }
 
 final class History {
@@ -79,14 +81,21 @@ final class History {
   func rows() -> [Clip]? {
     guard web.role != nil else { return nil }
     guard let list = web.find("AXLandmarkMain")?.children.first?.children.first else { return [] }
+    var pinned: Bool?
     return list.children.compactMap { element in
       guard element.role == "AXGroup",
-        let classes: [String] = element.get("AXDOMClassList"),
-        classes.contains(where: { $0.contains("list__itemContent") }),
+        let classes: [String] = element.get("AXDOMClassList")
+      else { return nil }
+      if classes.contains(where: { $0.contains("list__sectionHeaderTitle") }) {
+        pinned = element.children.first?.get("AXValue") == "Pinned"
+        return nil
+      }
+      guard classes.contains(where: { $0.contains("list__itemContent") }),
         let label = element.clipLabel
       else { return nil }
       let source: URL? = element.children.first?.get("AXURL")
-      return Clip(row: element, label: label, image: source.flatMap(ClipImage.localFile))
+      return Clip(
+        row: element, label: label, image: source.flatMap(ClipImage.localFile), isPinned: pinned)
     }
   }
   func fullText() -> String? {

@@ -23,6 +23,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
   private let reader = DispatchQueue(label: "RayPick.results", qos: .userInitiated)
   private var generation = 0
   private var pageGoal: Int?
+  private var seekingRecent = false
   private var picking = false
   private var closing = false
   private var pending: Timer?
@@ -152,6 +153,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
   func search(_ query: String) {
     cancelPreview()
     pageGoal = nil
+    seekingRecent = false
     results.reset([])
     generation += 1
     later(query.isEmpty ? 0.001 : 0.055) {
@@ -190,7 +192,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
       cancelPreview()
       results.reset(rows)
     } else if !results.merge(rows) {
-      panel?.endPage()
+      if seekingRecent {
+        showResults(reset: true)
+      } else {
+        panel?.endPage()
+      }
       return
     }
     if !reset, let goal = pageGoal, results.live.upperBound <= goal,
@@ -200,11 +206,26 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
       page(1)
       return
     }
+    // Raycast may use the whole first page for pins. Keep looking for
+    // the newest recent until we find it or the source stops advancing.
+    if reset || seekingRecent, !clips.isEmpty, results.pinnedCount == clips.count,
+      reset || clips.count > count
+    {
+      seekingRecent = true
+      page(1)
+      return
+    }
+    let initial = reset || seekingRecent
+    showResults(reset: initial)
+    if !initial && clips.count > count { panel?.fillIfNeeded() }
+  }
+  private func showResults(reset: Bool) {
     pageGoal = nil
+    seekingRecent = false
     generation += 1
     panel?.setRows(clips, reset: reset)
     let current = generation
-    for index in results.live {
+    for index in reset ? clips.indices : results.live {
       guard let file = clips[index].image else { continue }
       imageQueue.async {
         guard let image = ClipImage.decode(file, pixels: 64) else { return }
@@ -214,7 +235,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
       }
     }
-    if !reset && clips.count > count { panel?.fillIfNeeded() }
   }
   // A row may have left the underlying WebKit list while the user was
   // browsing cached results. Bring it back before previewing or pasting.
@@ -333,6 +353,40 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     precondition(abs(sampleGlass.subviews[0].alphaValue - expectedAlpha) < 0.001)
     let dummy = AXUIElementCreateApplication(getpid())
     let sample = (1...55).map { Clip(row: dummy, label: "Sample item \($0)", image: nil) }
+    var pinned = sample
+    for index in 0..<28 { pinned[index].isPinned = true }
+    pinned[28].isPinned = false
+    results.reset(Array(pinned.prefix(24)))
+    var next = Array(sample[12...])
+    next[28 - 12].isPinned = false
+    precondition(results.merge(next) && results.pinnedCount == 28)
+    let menu = Picker(at: pointer, menu: true, requested: 10)
+    var requests = 0
+    menu.onPage = { _ in requests += 1 }
+    menu.setRows(clips, reset: true)
+    precondition(!menu.expanded && menu.selected == 28 && menu.visibleRows == 10)
+    menu.moveUp()
+    precondition(menu.expanded && menu.selected == 27)
+    for _ in 0..<30 { menu.moveUp() }
+    precondition(menu.selected == 0)
+    menu.select(28)
+    menu.togglePins()
+    precondition(!menu.expanded && menu.selected == 28)
+    menu.select(34)
+    precondition(requests == 0)
+    menu.select(35)
+    precondition(requests == 1)
+    menu.setRows(clips, reset: false)
+    precondition(menu.selected == 35 && !menu.expanded)
+    menu.togglePins()
+    precondition(menu.expanded && menu.selected == 0)
+    menu.setRows(Array(pinned.prefix(3)), reset: true)
+    precondition(menu.expanded && menu.selected == 0)
+    menu.setRows([], reset: true)
+    precondition(!menu.expanded && menu.selected == -1)
+    menu.setRows(sample, reset: true)
+    menu.moveUp()
+    precondition(!menu.expanded && menu.selected == 0)
     results.reset(Array(sample.prefix(24)))
     precondition(results.merge(Array(sample[12..<45])))
     precondition(results.merge(Array(sample[18...])))
@@ -368,7 +422,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
           precondition(scroll.documentView!.frame.height > scroll.bounds.height)
           precondition(!self.preview.window.canBecomeKey)
           print(
-            "Passed pagination, sizing, row-eight prefetch, keyboard selection and preview checks")
+            "Passed pinned sections, pagination, sizing, row-eight prefetch, keyboard selection and preview checks"
+          )
           self.finish()
         }
       }

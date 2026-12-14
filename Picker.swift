@@ -24,6 +24,14 @@ private final class ResultsTable: NSTableView {
 }
 
 private final class Highlight: NSTableRowView {
+  var startsRecents = false
+  override func drawBackground(in dirtyRect: NSRect) {
+    super.drawBackground(in: dirtyRect)
+    if startsRecents {
+      NSColor.separatorColor.setFill()
+      NSRect(x: 7, y: 0, width: bounds.width - 14, height: 1).fill()
+    }
+  }
   override func drawSelection(in dirtyRect: NSRect) {
     NSColor.controlAccentColor.setFill()
     NSBezierPath(roundedRect: bounds.insetBy(dx: 0, dy: 0.5), xRadius: 6, yRadius: 6).fill()
@@ -36,6 +44,7 @@ private final class Highlight: NSTableRowView {
 private final class ResultCell: NSTableCellView {
   let label = NSTextField(labelWithString: "")
   let icon = NSImageView()
+  private let pin = NSImageView()
   override init(frame: NSRect) {
     super.init(frame: frame)
     label.lineBreakMode = .byTruncatingTail
@@ -52,17 +61,24 @@ private final class ResultCell: NSTableCellView {
     icon.layer?.masksToBounds = true
     addSubview(icon)
     imageView = icon
+    pin.frame = NSRect(x: 293, y: 7, width: 13, height: 13)
+    pin.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "Pinned")
+    addSubview(pin)
   }
   required init?(coder: NSCoder) { fatalError() }
   override var backgroundStyle: NSView.BackgroundStyle {
-    didSet { label.textColor = backgroundStyle == .emphasized ? .white : .labelColor }
+    didSet {
+      label.textColor = backgroundStyle == .emphasized ? .white : .labelColor
+      pin.contentTintColor = backgroundStyle == .emphasized ? .white : .secondaryLabelColor
+    }
   }
-  func configure(_ title: String, _ image: NSImage?, reserveSpace: Bool) {
-    label.stringValue = title
+  func configure(_ clip: Clip, _ image: NSImage?) {
+    label.stringValue = clip.label
+    pin.isHidden = clip.isPinned != true
     icon.image = image
     icon.isHidden = image == nil
-    let left: CGFloat = reserveSpace ? 37 : 8
-    label.frame = NSRect(x: left, y: 5, width: 318 - left - 8, height: 18)
+    let left: CGFloat = clip.image != nil ? 37 : 8
+    label.frame = NSRect(x: left, y: 5, width: (pin.isHidden ? 310 : 286) - left, height: 18)
   }
 }
 
@@ -71,6 +87,11 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
   private let search = NSSearchField(frame: NSRect(x: 7, y: 282, width: 318, height: 30))
   private let scroll = NSScrollView(frame: NSRect(x: 7, y: 7, width: 318, height: 270))
   private let table = ResultsTable()
+  private let pins = NSButton()
+  private var pinnedCount = 0
+  private(set) var expanded = false
+  // All callbacks use Raycast indices. Only the table omits collapsed rows.
+  private var firstIndex: Int { expanded ? 0 : pinnedCount }
   private let empty = NSTextField(labelWithString: "Loading…")
   private var rows: [Clip] = []
   private var thumbnails: [URL: NSImage] = [:]
@@ -87,7 +108,7 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
   var onPick: ((Int) -> Void)?
   var onPage: ((Int) -> Void)?
   var onDismiss: (() -> Void)?
-  var selected: Int { table.selectedRow }
+  var selected: Int { table.selectedRow < 0 ? -1 : firstIndex + table.selectedRow }
   var visibleRows: Int { Int(scroll.contentView.bounds.height / Self.rowHeight) }
 
   static func capacity(requested: Int, height: CGFloat, menu: Bool) -> Int {
@@ -127,6 +148,14 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     search.delegate = self
     search.font = .systemFont(ofSize: 13)
     background.addSubview(search)
+    pins.frame = NSRect(x: 221, y: height - 37, width: 104, height: 30)
+    pins.bezelStyle = .inline
+    pins.font = .systemFont(ofSize: 12, weight: .medium)
+    pins.imagePosition = .imageLeading
+    pins.target = self
+    pins.action = #selector(togglePins)
+    pins.isHidden = true
+    background.addSubview(pins)
     let column = NSTableColumn(identifier: .init("clip"))
     column.width = 318
     column.resizingMask = .autoresizingMask
@@ -141,8 +170,14 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     table.focusRingType = .none
     table.dataSource = self
     table.delegate = self
-    table.hover = { [weak self] row in self?.select(row, scrollIntoView: false) }
-    table.choose = { [weak self] row in self?.choose(row) }
+    table.hover = { [weak self] row in
+      guard let self, row >= 0 else { return }
+      self.select(self.firstIndex + row, scrollIntoView: false)
+    }
+    table.choose = { [weak self] row in
+      guard let self, row >= 0 else { return }
+      self.choose(self.firstIndex + row)
+    }
     scroll.drawsBackground = false
     scroll.hasVerticalScroller = true
     scroll.autohidesScrollers = true
@@ -234,8 +269,8 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
       switch event.keyCode {
       case 53: self.onDismiss?()
       case 36, 76: self.choose(self.selected)
-      case 125: self.select(min(self.selected + 1, self.rows.count - 1))
-      case 126: self.select(max(0, self.selected - 1))
+      case 125: self.select(self.selected + 1)
+      case 126: self.moveUp()
       default: return event
       }
       return nil
@@ -256,6 +291,44 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     empty.stringValue = "Searching…"
     onSearch?(search.stringValue)
   }
+  func moveUp() {
+    if !expanded && pinnedCount > 0 && selected == pinnedCount {
+      showPins(true, selecting: pinnedCount - 1)
+    } else {
+      select(selected - 1)
+    }
+  }
+  @objc func togglePins() {
+    guard pinnedCount > 0, pinnedCount < rows.count else { return }
+    showPins(!expanded, selecting: expanded ? pinnedCount : 0)
+  }
+  private func showPins(_ show: Bool, selecting index: Int) {
+    refreshing = true
+    expanded = show
+    updatePins()
+    table.reloadData()
+    // Show as much of the pinned section as fits above the first recent item.
+    let top = max(0, index - firstIndex + 1 - visibleRows)
+    scroll.contentView.scroll(to: NSPoint(x: 0, y: CGFloat(top) * Self.rowHeight))
+    scroll.reflectScrolledClipView(scroll.contentView)
+    previousTop = scroll.contentView.bounds.minY
+    lastPreviewRow = -1
+    select(index)
+    refreshing = false
+    makeFirstResponder(search)
+  }
+  private func updatePins() {
+    pins.isHidden = pinnedCount == 0
+    search.frame.size.width = pins.isHidden ? 318 : 208
+    guard !pins.isHidden else { return }
+    pins.title = "Pinned (\(pinnedCount))"
+    pins.image = NSImage(
+      systemSymbolName: expanded ? "chevron.down" : "chevron.right",
+      accessibilityDescription: expanded ? "Expanded" : "Collapsed")
+    pins.isEnabled = pinnedCount < rows.count
+    pins.toolTip =
+      expanded ? "Collapse pinned items" : "Show pinned items (↑ from the first recent item)"
+  }
   func setRows(_ clips: [Clip], reset: Bool) {
     refreshing = true
     let old = selected
@@ -263,6 +336,9 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     rows = clips
     loadingEdge = false
     if reset {
+      pinnedCount = clips.prefix { $0.isPinned == true }.count
+      expanded = pinnedCount > 0 && pinnedCount == clips.count
+      updatePins()
       initialPrefetch = false
       thumbnails.removeAll()
       table.reloadData()
@@ -276,13 +352,15 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     scroll.reflectScrolledClipView(scroll.contentView)
     previousTop = scroll.contentView.bounds.minY
     if reset { lastPreviewRow = -1 }
-    if !rows.isEmpty { select(reset ? 0 : max(0, min(old, rows.count - 1)), scrollIntoView: false) }
+    if !rows.isEmpty {
+      select(reset ? firstIndex : max(firstIndex, min(old, rows.count - 1)), scrollIntoView: false)
+    }
     refreshing = false
     if reset { fillIfNeeded() }
   }
   func fillIfNeeded() {
     let end = Int(ceil(scroll.contentView.bounds.maxY / Self.rowHeight))
-    if !rows.isEmpty && rows.count <= end + 2 { requestPage(1) }
+    if !rows.isEmpty && rows.count - firstIndex <= end + 2 { requestPage(1) }
   }
   func endPage() { loadingEdge = false }
   private func requestPage(_ direction: Int) {
@@ -295,12 +373,14 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     guard rows.indices.contains(index), rows[index].image == url else { return }
     let thumb = NSImage(cgImage: image, size: .zero)
     thumbnails[url] = thumb
-    (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? ResultCell)?
-      .configure(rows[index].label, thumb, reserveSpace: true)
+    guard index >= firstIndex else { return }
+    (table.view(atColumn: 0, row: index - firstIndex, makeIfNecessary: false) as? ResultCell)?
+      .configure(rows[index], thumb)
   }
-  func select(_ row: Int, scrollIntoView: Bool = true) {
-    guard rows.indices.contains(row) else { return }
-    if row != selected {
+  func select(_ index: Int, scrollIntoView: Bool = true) {
+    guard index >= firstIndex, rows.indices.contains(index) else { return }
+    let row = index - firstIndex
+    if index != selected {
       table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
     }
     // AppKit animates scrollRowToVisible during key events. Intermediate
@@ -314,12 +394,12 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
         scroll.reflectScrolledClipView(scroll.contentView)
       }
     }
-    guard row != lastPreviewRow else { return }
-    lastPreviewRow = row
+    guard index != lastPreviewRow else { return }
+    lastPreviewRow = index
     let offset = 42 + table.rect(ofRow: row).midY - scroll.contentView.bounds.minY
-    onFocus?(row, offset)
+    onFocus?(index, offset)
     // Prefetch on the eighth item (or earlier in a compact list).
-    if !initialPrefetch && row >= min(7, max(1, visibleRows - 3)) { requestPage(1) }
+    if !initialPrefetch && index - pinnedCount >= min(7, max(1, visibleRows - 3)) { requestPage(1) }
   }
   private func choose(_ row: Int) {
     guard rows.indices.contains(row) else { return }
@@ -330,28 +410,29 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     let bounds = scroll.contentView.bounds
     let movement = bounds.minY - previousTop
     previousTop = bounds.minY
-    let first = Int(ceil(bounds.minY / Self.rowHeight))
-    let last = Int(floor(bounds.maxY / Self.rowHeight)) - 1
+    let first = firstIndex + Int(ceil(bounds.minY / Self.rowHeight))
+    let last = firstIndex + Int(floor(bounds.maxY / Self.rowHeight)) - 1
     if selected < first || selected > last {
       select(max(first, min(last, selected)), scrollIntoView: false)
     }
-    guard !loadingEdge, rows.count >= visibleRows else { return }
-    let margin = max(3, min(8, (rows.count - visibleRows) / 3))
+    guard !loadingEdge, rows.count - firstIndex >= visibleRows else { return }
+    let margin = max(3, min(8, (rows.count - firstIndex - visibleRows) / 3))
     if movement > 0 && last >= rows.count - 1 - margin { requestPage(1) }
 
   }
-  func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+  func numberOfRows(in tableView: NSTableView) -> Int { rows.count - firstIndex }
   func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-    Highlight()
+    let view = Highlight()
+    view.startsRecents = expanded && row == pinnedCount
+    return view
   }
   func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
     let id = NSUserInterfaceItemIdentifier("entry")
     let cell =
       tableView.makeView(withIdentifier: id, owner: self) as? ResultCell ?? ResultCell(frame: .zero)
     cell.identifier = id
-    let clip = rows[row]
-    cell.configure(
-      clip.label, clip.image.flatMap { thumbnails[$0] }, reserveSpace: clip.image != nil)
+    let clip = rows[firstIndex + row]
+    cell.configure(clip, clip.image.flatMap { thumbnails[$0] })
     return cell
   }
 }
