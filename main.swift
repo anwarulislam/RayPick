@@ -31,6 +31,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
   private var pointer = NSPoint.zero
   private var cancellation: DispatchSourceRead?
   private var nextSnapshot: Snapshot?
+  private var waitingToOpen = false
   private var opening = false
   private var deferredDismiss: MenuChoice?
 
@@ -40,7 +41,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
       testPicker()
       return
     }
-    if fromMenu, CommandLine.arguments.count == 4,
+    if CommandLine.arguments.count == 4,
       let x = Double(CommandLine.arguments[2]), let y = Double(CommandLine.arguments[3])
     {
       pointer = NSPoint(x: x, y: y)
@@ -48,7 +49,18 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     target = NSWorkspace.shared.frontmostApplication
     let snapshot = Snapshot.read()
     let source = DispatchSource.makeReadSource(fileDescriptor: STDIN_FILENO, queue: .main)
-    source.setEventHandler { [weak self] in self?.finish() }
+    source.setEventHandler { [weak self] in
+      guard let self else { return }
+      if self.waitingToOpen,
+        let input = try? PropertyListDecoder().decode(
+          OpeningInput.self, from: FileHandle.standardInput.availableData)
+      {
+        self.panel?.continueOpening(input)
+        self.later(0.085, self.openHistory)
+      } else {
+        self.finish()
+      }
+    }
     source.resume()
     cancellation = source
     guard AXIsProcessTrusted(), target != nil,
@@ -57,8 +69,29 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
       fail()
       return
     }
-    opening = true
+    if Snapshot.inputSize != nil {
+      var state = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+      if poll(&state, 1, 0) > 0 && state.revents & Int16(POLLHUP) != 0 {
+        finish()
+        return
+      }
+    }
+    waitingToOpen = true
     present(snapshot: snapshot)
+    panel?.displayIfNeeded()
+    CATransaction.flush()
+    // Wait for the launcher's selection and search text before opening
+    // Raycast. An early dismissal closes the pipe and cancels the deep link.
+    if OpeningInput.expected {
+      do { try FileHandle.standardOutput.write(contentsOf: OpeningInput.ready) } catch { finish() }
+    } else {
+      later(0.085, openHistory)
+    }
+  }
+  private func openHistory() {
+    guard waitingToOpen, !closing else { return }
+    waitingToOpen = false
+    opening = true
     deadline = Date().addingTimeInterval(3)
     observeRaycast()
     NSWorkspace.shared.open(
@@ -104,7 +137,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return
       }
       panel?.focusSearch()
-      panel?.animateHandoff()
       later(0.045) {
         self.opening = false
         self.panel?.focusSearch()
@@ -155,7 +187,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
   func windowDidResignKey(_ notification: Notification) {
     guard !picking, !testing, !closing else { return }
     // Raycast can briefly take key focus even after AXHidden succeeds.
-    if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.raycast.macos",
+    if !waitingToOpen,
+      NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.raycast.macos",
       opening || panel?.isRefreshingSnapshot == true
     {
       if !opening { panel?.focusSearch() }
@@ -193,6 +226,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
       pending?.invalidate()
       if panel == nil {
         present(unavailable: true)
+        if OpeningInput.expected {
+          try? FileHandle.standardOutput.write(contentsOf: OpeningInput.ready)
+        }
       } else {
         panel?.unavailable(needsPermission: !AXIsProcessTrusted())
       }
@@ -205,7 +241,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     history?.restore()
   }
   func search(_ query: String) {
-    guard !opening else { return }  // Read the latest field value once Raycast is ready.
+    guard !waitingToOpen && !opening else { return }  // Read the latest field value once Raycast is ready.
     cancelPreview()
     pageGoal = nil
     seekingRecent = false
@@ -503,8 +539,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     menu.onPick = { chosen = $0 }
     menu.showSnapshot(saved)
     precondition(menu.isRefreshingSnapshot && menu.selected == 0)
-    menu.select(3)
-    menu.choose(3)
+    menu.continueOpening(OpeningInput(selected: 3, choose: true))
     precondition(chosen == nil)
     var updated = pinned
     updated.insert(Clip(row: pinned[0].row, label: "New recent item", image: nil), at: 28)
@@ -515,7 +550,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     menu.setRows(updated, reset: true)
     precondition(menu.selected == 28)
     menu.showSnapshot(saved)
-    menu.moveUp()
+    menu.continueOpening(OpeningInput(revealPins: true))
     menu.setRows(updated, reset: true)
     precondition(menu.expanded && menu.selected == 27)
     precondition(saved.items[0].uniqueMatch(in: [pinned[28], pinned[28]]) == nil)

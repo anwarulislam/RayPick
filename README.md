@@ -60,7 +60,7 @@ Click the shortcut button, press a new combination, and choose **Save**. Use Com
 
 ## How it works
 
-The resident process owns the menu-bar button and global shortcut. It starts a short-lived instance of the same executable for the picker or settings window. Closing the window releases the UI and image buffers.
+The resident process draws a lightweight panel at the pointer or under the menu bar as soon as you open RayPick. A short-lived instance of the same app takes over at the same position and carries over your early search text or selection. RayPick waits until the picker is on screen before asking Raycast for history. Pressing Escape before that request cancels it entirely.
 
 After the first load, both pickers immediately show up to ten recent previews from the previous unfiltered list. The resident process keeps short labels, image references and the pin count in memory until you quit. It never saves the cache to disk. A deleted entry can briefly appear until the live list arrives. If you choose a preview during refresh, RayPick waits for a unique matching live entry before pasting.
 
@@ -68,7 +68,7 @@ RayPick opens Raycast’s Clipboard History command, hides its window using Acce
 
 Text previews use Raycast’s detail pane when available and fall back to the row label. Thumbnails and large previews are decoded from local files referenced by Raycast in its clipboard folder. RayPick does not require Screen Recording, Hammerspoon or a network service.
 
-**Limitations.** Raycast can flash briefly while opening. A short transition fades toward the picker when Raycast hides. Enable Reduce Motion in macOS Accessibility settings to skip it. Other Raycast windows can be hidden temporarily. The integration depends on Raycast’s accessibility labels and window structure, which can change between releases. RayPick is an independent project.
+**Limitations.** Raycast can flash briefly while refreshing the list. Other Raycast windows can be hidden temporarily. The integration depends on Raycast’s accessibility labels and window structure, which can change between releases. RayPick is an independent project.
 
 ## Releases
 

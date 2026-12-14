@@ -1,15 +1,17 @@
 import Carbon
 import Cocoa
 
-// Only the shortcut and status button stay resident. The menu and picker run
-// as short-lived instances of the same signed executable. Neither AppKit's
-// menu cache nor decoded clipboard images need to be retained while idle.
+// Draw the first frame here, then let a short-lived process own the full
+// picker, live Accessibility session and decoded clipboard images.
 final class Launcher: NSObject, NSApplicationDelegate {
   private var item: NSStatusItem!
   private var shortcut: EventHotKeyRef?
   private var session: Process?
   private var cancelPipe: Pipe?
   private var snapshot = Data()
+  private var opening: OpeningPanel?
+  private var earlyChoice: MenuChoice?
+  private var ready: DispatchSourceRead?
   private var permissionTimer: Timer?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -53,7 +55,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
   }
   @objc func toggle() {
     if session?.isRunning == true {
-      cancelPipe?.fileHandleForWriting.closeFile()
+      cancel()
       return
     }
     guard AXIsProcessTrusted() else {
@@ -61,7 +63,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
       requestAccess()
       return
     }
-    run(["--picker"])
+    showPicker(at: NSEvent.mouseLocation, menu: false, trusted: true)
   }
   @objc private func menu() {
     if let session, session.isRunning && session.arguments?.first == "--settings" {
@@ -69,12 +71,54 @@ final class Launcher: NSObject, NSApplicationDelegate {
       return
     }
     if session?.isRunning == true {
-      cancelPipe?.fileHandleForWriting.closeFile()
+      cancel()
       return
     }
     guard let button = item.button, let window = button.window else { return }
     let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
-    run(["--menu", String(Double(frame.minX)), String(Double(frame.minY - 4))])
+    showPicker(
+      at: NSPoint(x: frame.minX, y: frame.minY - 4), menu: true, trusted: AXIsProcessTrusted())
+  }
+
+  private func cancel(_ choice: MenuChoice = .dismiss) {
+    if opening != nil {
+      earlyChoice = choice
+      opening?.dismiss()
+      opening = nil
+    }
+    cancelPipe?.fileHandleForWriting.closeFile()
+  }
+
+  private func showPicker(at point: NSPoint, menu: Bool, trusted: Bool) {
+    let anchor = NSPoint(x: point.x.rounded(), y: point.y.rounded())
+    if trusted {
+      let saved =
+        snapshot.isEmpty ? nil : try? PropertyListDecoder().decode(Snapshot.self, from: snapshot)
+      let panel = OpeningPanel(at: anchor, menu: menu, snapshot: saved)
+      panel.onClose = { [weak self] choice in self?.cancel(choice) }
+      opening = panel
+      panel.show()
+    } else {
+      snapshot.removeAll()
+    }
+    run([menu ? "--menu" : "--picker", String(Double(anchor.x)), String(Double(anchor.y))])
+  }
+  private func watchReady(_ pipe: Pipe, child: Process) {
+    let handle = pipe.fileHandleForReading
+    let source = DispatchSource.makeReadSource(fileDescriptor: handle.fileDescriptor, queue: .main)
+    source.setEventHandler { [weak self, weak child] in
+      guard let self, let child, self.session === child else { return }
+      self.ready?.cancel()
+      self.ready = nil
+      if handle.readData(ofLength: 1) == OpeningInput.ready, child.isRunning,
+        let writer = self.cancelPipe?.fileHandleForWriting
+      {
+        self.opening?.handOff(to: writer)
+        self.opening = nil
+      }
+    }
+    ready = source
+    source.resume()
   }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
@@ -102,19 +146,31 @@ final class Launcher: NSObject, NSApplicationDelegate {
     child.standardInput = pipe
     let reply = arguments.first == "--settings" ? nil : Pipe()
     if let reply {
-      if !AXIsProcessTrusted() { snapshot.removeAll() }
       child.standardOutput = reply
-      child.environment = ProcessInfo.processInfo.environment.merging(
-        [Snapshot.sizeKey: String(snapshot.count)]) { _, new in new }
+      var environment = ProcessInfo.processInfo.environment
+      environment[Snapshot.sizeKey] = String(snapshot.count)
+      environment[OpeningInput.flag] = opening == nil ? nil : "1"
+      child.environment = environment
       pipe.fileHandleForWriting.write(snapshot)
     }
     child.terminationHandler = { [weak self] process in
-      let received = reply?.fileHandleForReading.readDataToEndOfFile()
       DispatchQueue.main.async { [weak self] in
         guard let self, self.session === process else { return }
+        self.ready?.cancel()
+        self.ready = nil
+        self.opening?.dismiss()
+        self.opening = nil
+        let choiceOverride = self.earlyChoice
+        self.earlyChoice = nil
+        let received = reply?.fileHandleForReading.readDataToEndOfFile()
         self.session = nil
         self.cancelPipe = nil
-        if let received, !received.isEmpty, received.count <= Snapshot.limit {
+        // Return unused drawing allocations once AppKit has released the
+        // opening panel. Keep this work off the next shortcut's critical path.
+        DispatchQueue.global(qos: .utility).async { _ = malloc_zone_pressure_relief(nil, 0) }
+        if let received, !received.isEmpty, received.count <= Snapshot.limit,
+          received != OpeningInput.ready
+        {
           self.snapshot = received
         }
         if arguments.first == "--settings" {
@@ -125,7 +181,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
         guard process.terminationReason == .exit,
           let choice = MenuChoice(rawValue: process.terminationStatus)
         else { return }
-        switch choice {
+        switch choiceOverride ?? choice {
         case .settings: self.openSettings()
         case .quit: app.terminate(nil)
         case .allow:
@@ -139,7 +195,10 @@ final class Launcher: NSObject, NSApplicationDelegate {
       try child.run()
       session = child
       cancelPipe = pipe
+      if let reply, opening != nil { watchReady(reply, child: child) }
     } catch {
+      opening?.dismiss()
+      opening = nil
       update()
       NSSound.beep()
     }

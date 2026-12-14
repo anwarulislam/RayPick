@@ -121,7 +121,7 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
   static func capacity(requested: Int, height: CGFloat, menu: Bool) -> Int {
     max(1, min(requested, Int((height - (menu ? 91 : 49)) / rowHeight)))
   }
-  init(at p: NSPoint, menu: Bool, requested: Int) {
+  static func placement(at p: NSPoint, menu: Bool, requested: Int) -> NSRect {
     let screen = NSScreen.screens.first(where: { $0.frame.contains(p) }) ?? NSScreen.main
     let b = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 332, height: 319)
     let capacity = Self.capacity(requested: requested, height: b.height, menu: menu)
@@ -129,12 +129,18 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     let height = Self.rowHeight * CGFloat(capacity) + 49 + footer
     let x = menu ? p.x - 12 : (p.x + 338 <= b.maxX ? p.x + 6 : p.x - 338)
     let y = menu ? b.maxY - height : (p.y - height - 6 >= b.minY ? p.y - height - 6 : p.y + 6)
-    let rect = NSRect(
+    return NSRect(
       x: max(b.minX, min(x, b.maxX - 332)), y: max(b.minY, min(y, b.maxY - height)), width: 332,
       height: height)
+  }
+  init(at p: NSPoint, menu: Bool, requested: Int) {
+    let rect = Self.placement(at: p, menu: menu, requested: requested)
+    let height = rect.height
+    let footer: CGFloat = menu ? 42 : 0
     super.init(
       contentRect: rect, styleMask: [.nonactivatingPanel, .borderless], backing: .buffered,
       defer: false)
+    animationBehavior = .none
     level = .popUpMenu
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
     hidesOnDeactivate = false
@@ -145,9 +151,9 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
     acceptsMouseMovedEvents = true
     let background = glass(rect.size)
     contentView = background
-    if menu { addFooter(to: background) }
+    if menu { Self.addFooter(to: background, target: self, selector: #selector(menuAction(_:))) }
     scroll.frame = NSRect(
-      x: 7, y: 7 + footer, width: 318, height: CGFloat(capacity) * Self.rowHeight)
+      x: 7, y: 7 + footer, width: 318, height: height - 49 - footer)
     let inputHeight = ceil(search.cell?.cellSize.height ?? 22)
     search.frame = NSRect(x: 7, y: height - 22 - inputHeight / 2, width: 318, height: inputHeight)
     search.placeholderString = "Search clipboard"
@@ -202,7 +208,7 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
       name: NSView.boundsDidChangeNotification, object: scroll.contentView)
   }
 
-  private func addFooter(to view: NSView) {
+  static func addFooter(to view: NSView, target: AnyObject, selector: Selector) {
     let separator = NSBox(frame: NSRect(x: 10, y: 41, width: 312, height: 1))
     separator.boxType = .separator
     view.addSubview(separator)
@@ -213,8 +219,8 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
       let button = ToolbarButton(frame: NSRect(x: x, y: 7, width: width, height: 28))
       button.title = name
       button.symbol = icon
-      button.target = self
-      button.action = #selector(menuAction(_:))
+      button.target = target
+      button.action = selector
       button.tag = Int(value.rawValue)
       button.toolTip = tip
       view.addSubview(button)
@@ -282,6 +288,20 @@ final class Picker: NSPanel, NSTableViewDataSource, NSTableViewDelegate, NSSearc
       return nil
     }
     focusSearch()
+  }
+  func continueOpening(_ input: OpeningInput) {
+    if !input.query.isEmpty {
+      search.stringValue = input.query + query
+      search.currentEditor()?.selectedRange = NSRange(location: query.utf16.count, length: 0)
+      controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
+    } else if !query.isEmpty {
+      return
+    } else if input.revealPins {
+      moveUp()
+    } else if let row = input.selected, snapshot != nil {
+      select(row)
+      if input.choose { choose(row) }
+    }
   }
   func focusSearch() {
     if !isKeyWindow { makeKeyAndOrderFront(nil) }
