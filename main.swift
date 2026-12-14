@@ -159,6 +159,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
   func present(unavailable: Bool = false, snapshot: Snapshot? = nil) {
     guard !closing else { return }
     let picker = Picker(at: pointer, menu: fromMenu, requested: testing ? 10 : Preferences.rows)
+    // Hovering a sample row would restart the timer in the preview test.
+    if testing { picker.ignoresMouseEvents = true }
     picker.onMenu = { [weak self] choice in self?.finish(choice) }
     panel = picker
     picker.delegate = self

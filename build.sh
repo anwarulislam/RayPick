@@ -6,7 +6,8 @@ resources="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$resources"
 binary="$app/Contents/MacOS/RayPick"
 compile() {
-    swiftc -Osize -swift-version 5 -target "$1-apple-macosx13.0" *.swift -o "$2"
+    # Omit local symbols at link time, before assembling and signing the app.
+    swiftc -Osize -Xlinker -x -swift-version 5 -target "$1-apple-macosx13.0" *.swift -o "$2"
 }
 if [[ "${UNIVERSAL:-0}" == 1 ]]; then
     work=$(mktemp -d)
